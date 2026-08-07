@@ -4,7 +4,7 @@ PORT=8080
 
 ## List all targets with their descriptions
 help:
-	@grep -E '^## ' Makefile | sed 's/## //'
+	@awk '/^## /{desc=substr($$0,4)} /^[a-zA-Z0-9_-]+:/{sub(":","",$$1); printf "%-10s %s\n", $$1, desc; desc=""}' Makefile
 
 ## Build the docker image
 build:
