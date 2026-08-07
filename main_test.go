@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -105,5 +106,44 @@ func TestSplitRepo(t *testing.T) {
 		if !tc.ok && err == nil {
 			t.Errorf("%q: expected error, got owner=%s name=%s", tc.in, owner, name)
 		}
+	}
+}
+
+type fakeFetcher struct{}
+
+func (fakeFetcher) GetCommit(owner, repo string) (commitInfo, error) {
+	if owner == "broken" {
+		return commitInfo{}, fmt.Errorf("boom")
+	}
+	return commitInfo{Hash: "h-" + owner + "-" + repo, Date: "2026-01-01T00:00:00Z"}, nil
+}
+
+func TestHandler(t *testing.T) {
+	cfg := Config{Message: "hi", Repos: []string{"octocat/Hello-World", "broken/repo", "not-a-repo-format"}}
+	h := handler(cfg, fakeFetcher{})
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var got apiResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Message != "hi" {
+		t.Errorf("Message = %q, want hi", got.Message)
+	}
+	if len(got.Repos) != 1 {
+		t.Errorf("Repos = %+v, want exactly 1 entry", got.Repos)
+	}
+	key := "octocat/Hello-World"
+	if got.Repos[key].Hash != "h-octocat-Hello-World" {
+		t.Errorf("Repos[%q] = %+v", key, got.Repos[key])
+	}
+	if len(got.Errors) != 2 {
+		t.Errorf("Errors = %+v, want 2 entries", got.Errors)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -62,7 +63,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	log.Printf("config loaded: message=%q, %d repos", cfg.Message, len(cfg.Repos))
+	f := &gitHubFetcher{
+		baseURL: "https://api.github.com",
+		client:  &http.Client{Timeout: 10 * time.Second},
+	}
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	addr := ":" + port
+	log.Printf("listening on %s", addr)
+	log.Fatal(http.ListenAndServe(addr, handler(cfg, f)))
 }
 
 type commitInfo struct {
@@ -119,4 +130,43 @@ func splitRepo(repo string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid repo %q, expected owner/name", repo)
 	}
 	return parts[0], parts[1], nil
+}
+
+type apiResponse struct {
+	Message string                `json:"message"`
+	Repos   map[string]commitInfo `json:"repos"`
+	Errors  map[string]string     `json:"errors,omitempty"`
+}
+
+func handler(cfg Config, f fetcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		resp := apiResponse{
+			Message: cfg.Message,
+			Repos:   make(map[string]commitInfo, len(cfg.Repos)),
+		}
+		for _, repo := range cfg.Repos {
+			owner, name, err := splitRepo(repo)
+			if err != nil {
+				recordErr(&resp, repo, err)
+				continue
+			}
+			info, err := f.GetCommit(owner, name)
+			if err != nil {
+				recordErr(&resp, repo, err)
+				continue
+			}
+			resp.Repos[repo] = info
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			log.Printf("encode response: %v", err)
+		}
+	}
+}
+
+func recordErr(resp *apiResponse, repo string, err error) {
+	if resp.Errors == nil {
+		resp.Errors = make(map[string]string)
+	}
+	resp.Errors[repo] = err.Error()
 }
