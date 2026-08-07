@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +46,64 @@ func TestLoadConfigMissingFile(t *testing.T) {
 	msg := writeTemp(t, "messages.yaml", "message: hi\n")
 	if _, err := loadConfig(msg, filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
 		t.Fatal("expected error for missing repos file")
+	}
+}
+
+func TestGitHubFetcher(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/octocat/Hello-World/commits" {
+			t.Errorf("path = %s, want /repos/octocat/Hello-World/commits", r.URL.Path)
+		}
+		if r.URL.Query().Get("per_page") != "1" {
+			t.Errorf("per_page = %q, want 1", r.URL.Query().Get("per_page"))
+		}
+		if r.Header.Get("User-Agent") == "" {
+			t.Error("User-Agent header missing")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `[{"sha":"abc123","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]`)
+	}))
+	defer srv.Close()
+	f := &gitHubFetcher{baseURL: srv.URL, client: srv.Client()}
+	info, err := f.GetCommit("octocat", "Hello-World")
+	if err != nil {
+		t.Fatalf("GetCommit: %v", err)
+	}
+	if info.Hash != "abc123" || info.Date != "2026-01-01T00:00:00Z" {
+		t.Errorf("info = %+v, want hash=abc123 date=2026-01-01T00:00:00Z", info)
+	}
+}
+
+func TestGitHubFetcherHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rate limited", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	f := &gitHubFetcher{baseURL: srv.URL, client: srv.Client()}
+	if _, err := f.GetCommit("o", "r"); err == nil {
+		t.Fatal("expected error on 403")
+	}
+}
+
+func TestSplitRepo(t *testing.T) {
+	tests := []struct {
+		in    string
+		ok    bool
+		owner string
+		name  string
+	}{
+		{"octocat/Hello-World", true, "octocat", "Hello-World"},
+		{"o", false, "", ""},
+		{"a/b/c", false, "", ""},
+		{"/c", false, "", ""},
+	}
+	for _, tc := range tests {
+		owner, name, err := splitRepo(tc.in)
+		if tc.ok && (err != nil || owner != tc.owner || name != tc.name) {
+			t.Errorf("%q: got %s/%s, err=%v", tc.in, owner, name, err)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("%q: expected error, got owner=%s name=%s", tc.in, owner, name)
+		}
 	}
 }
