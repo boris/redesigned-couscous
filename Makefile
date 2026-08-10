@@ -1,4 +1,4 @@
-IMAGE=commits-api
+IMAGE=boris/commits-api
 CONTAINER=commits-api
 PORT=8080
 
